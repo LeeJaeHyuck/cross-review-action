@@ -1,5 +1,5 @@
 name: "CrossReview"
-description: "Two-stage adversarial AI code review: a Reviewer model finds bugs, a different Skeptic model refutes false positives. Works with one free OpenRouter, Groq or Gemini key."
+description: "Two-stage adversarial AI PR review: a Reviewer model finds bugs, a Skeptic model refutes false positives."
 author: "LeeJaeHyuck"
 branding:
   icon: "shield"

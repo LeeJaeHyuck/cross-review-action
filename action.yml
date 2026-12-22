@@ -1,0 +1,51 @@
+name: "CrossReview"
+description: "Two-stage adversarial AI code review: a Reviewer model finds bugs, a different Skeptic model refutes false positives. Works with just GITHUB_TOKEN."
+author: "LeeJaeHyuck"
+branding:
+  icon: "shield"
+  color: "blue"
+inputs:
+  github-token:
+    description: "Token used to read the PR, post comments and call GitHub Models."
+    default: ${{ github.token }}
+  reviewer:
+    description: "Reviewer model as provider:model (github, openai, anthropic, gemini, openrouter). A bare id is a GitHub Models id."
+    default: "github:openai/gpt-4.1"
+  skeptic:
+    description: "Skeptic model, same format. Use a different model than the reviewer."
+    default: "github:meta/llama-3.3-70b-instruct"
+  fail-on:
+    description: "Fail the check when a confirmed issue is at or above this severity: none, critical, high, medium."
+    default: "none"
+  inline-comments:
+    description: "Also post confirmed issues as inline review comments."
+    default: "true"
+  exclude:
+    description: "Newline-separated glob patterns of files to skip."
+    default: ""
+  max-diff-chars:
+    description: "Maximum diff size sent to the models (characters). Raise it if your model has a larger context."
+    default: "20000"
+  max-findings:
+    description: "Maximum findings the reviewer may submit to the skeptic."
+    default: "10"
+  openai-api-key:
+    description: "Optional. Needed only for openai: models."
+    default: ""
+  anthropic-api-key:
+    description: "Optional. Needed only for anthropic: models."
+    default: ""
+  gemini-api-key:
+    description: "Optional. Needed only for gemini: models."
+    default: ""
+  openrouter-api-key:
+    description: "Optional. Needed only for openrouter: models."
+    default: ""
+outputs:
+  confirmed-count:
+    description: "Number of issues confirmed by both models."
+  rejected-count:
+    description: "Number of findings the skeptic rejected."
+runs:
+  using: "node20"
+  main: "dist/index.js"

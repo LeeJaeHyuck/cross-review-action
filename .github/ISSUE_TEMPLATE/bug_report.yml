@@ -1,0 +1,29 @@
+name: Bug report
+description: Something is wrong with CrossReview
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you expect, and what did you get instead?
+    validations:
+      required: true
+  - type: input
+    id: models
+    attributes:
+      label: Reviewer / skeptic models
+      placeholder: "github:openai/gpt-4.1 / github:meta/llama-3.3-70b-instruct"
+  - type: textarea
+    id: logs
+    attributes:
+      label: Workflow log excerpt
+      description: Remove tokens and anything private before pasting.
+      render: shell
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where did you run it?
+      options: [GitHub Action, Local CLI]
+    validations:
+      required: true

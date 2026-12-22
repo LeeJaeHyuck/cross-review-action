@@ -1,0 +1,7 @@
+node_modules/
+*.log
+.env
+.env.*
+coverage/
+# 써니/ holds local design drafts, not part of the project
+써니/

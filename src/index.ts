@@ -1,6 +1,7 @@
 import { appendFileSync, readFileSync } from "node:fs";
 import { formatSummary } from "./format.js";
 import { fetchPrDiff, postInline, upsertSummary, type PrRef } from "./github.js";
+import { keysFromEnv, resolveModels } from "./resolve.js";
 import { runReview, exitCodeFor } from "./review.js";
 import type { FailOn } from "./types.js";
 
@@ -23,16 +24,24 @@ async function main(): Promise<number> {
   }
   const pr: PrRef = { repo, number, token };
 
+  // Inputs win over same-named environment variables, so either style works.
+  const { keys, baseUrl } = keysFromEnv({
+    ...process.env,
+    OPENROUTER_API_KEY: input("openrouter-api-key") || process.env.OPENROUTER_API_KEY,
+    GROQ_API_KEY: input("groq-api-key") || process.env.GROQ_API_KEY,
+    GEMINI_API_KEY: input("gemini-api-key") || process.env.GEMINI_API_KEY,
+    OPENAI_API_KEY: input("openai-api-key") || process.env.OPENAI_API_KEY,
+    ANTHROPIC_API_KEY: input("anthropic-api-key") || process.env.ANTHROPIC_API_KEY,
+    OPENAI_BASE_URL: input("openai-base-url") || process.env.OPENAI_BASE_URL,
+  });
+  const models = resolveModels({ reviewer: input("reviewer"), skeptic: input("skeptic"), keys });
+  for (const n of models.notes) console.log(`::notice::${n}`);
+
   const result = await runReview(await fetchPrDiff(pr), {
-    reviewer: input("reviewer", "github:openai/gpt-4.1"),
-    skeptic: input("skeptic", "github:meta/llama-3.3-70b-instruct"),
-    keys: {
-      github: token,
-      openai: input("openai-api-key"),
-      anthropic: input("anthropic-api-key"),
-      gemini: input("gemini-api-key"),
-      openrouter: input("openrouter-api-key"),
-    },
+    reviewer: models.reviewer,
+    skeptic: models.skeptic,
+    keys,
+    baseUrl,
     exclude: input("exclude").split(/\r?\n/).map((s) => s.trim()).filter(Boolean),
     maxDiffChars: Number(input("max-diff-chars", "20000")),
     maxFindings: Number(input("max-findings", "10")),

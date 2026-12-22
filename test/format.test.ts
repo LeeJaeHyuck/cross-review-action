@@ -3,7 +3,7 @@ import { fingerprint, formatInline, formatSummary, MARKER } from "../src/format.
 import type { Finding, ReviewResult } from "../src/types.js";
 
 const finding: Finding = { id: 1, file: "src/a.ts", line: 2, severity: "high", title: "Bad | pipe @octocat", description: "ping @someone now", suggestion: "fix it" };
-const base: ReviewResult = { confirmed: [], rejected: [], unverified: [], skippedFiles: [], warnings: [], reviewer: "github:openai/gpt-4.1", skeptic: "github:meta/llama" };
+const base: ReviewResult = { confirmed: [], rejected: [], unverified: [], skippedFiles: [], warnings: [], reviewer: "openrouter:openrouter/free", skeptic: "groq:llama" };
 
 describe("formatSummary", () => {
   it("always carries the dedupe marker and reports a clean result", () => {

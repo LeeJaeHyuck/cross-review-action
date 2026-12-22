@@ -12,11 +12,15 @@ Most AI reviewers drown PRs in false positives and style nits. CrossReview runs 
 1. **Reviewer** model reads the PR diff and reports real bugs, security flaws and logic errors.
 2. A **different Skeptic** model tries to refute each finding. False positives and style remarks get rejected.
 
-Only issues **both models agree on** are posted. No paid API key needed: the default setup uses two different free [GitHub Models](https://docs.github.com/en/github-models) with the built-in `GITHUB_TOKEN`.
+Only issues **both models agree on** are posted. You can start for **$0**: a free OpenRouter, Groq or Gemini key in CI, or the AI CLIs you are already logged in to on your own machine.
 
-## Quick start (30 seconds)
+## Quick start: GitHub Action
 
-Add `.github/workflows/cross-review.yml`:
+Pick **one** setup, add the key(s) as repository secrets (Settings → Secrets and variables → Actions), and create `.github/workflows/cross-review.yml`.
+
+### Free: one OpenRouter key (no credit card)
+
+Sign up at [openrouter.ai/keys](https://openrouter.ai/keys), then:
 
 ```yaml
 name: CrossReview
@@ -25,7 +29,6 @@ on: pull_request
 permissions:
   contents: read
   pull-requests: write
-  models: read          # lets GITHUB_TOKEN call GitHub Models
 
 jobs:
   review:
@@ -33,10 +36,51 @@ jobs:
     steps:
       - uses: LeeJaeHyuck/cross-review-action@v1
         with:
+          openrouter-api-key: ${{ secrets.OPENROUTER_API_KEY }}
           fail-on: high   # optional merge gate: none | critical | high | medium
 ```
 
-Open a pull request. You get one summary comment (updated on every push, never duplicated) plus inline comments on the exact lines.
+With a single key the Reviewer is `openrouter/free` and the Skeptic a different `:free` model. Free model ids change over time; pin your own with `reviewer: openrouter:<id>:free`.
+
+### Free: Groq + Gemini (two vendors, stronger cross-check)
+
+```yaml
+      - uses: LeeJaeHyuck/cross-review-action@v1
+        with:
+          groq-api-key: ${{ secrets.GROQ_API_KEY }}       # console.groq.com/keys
+          gemini-api-key: ${{ secrets.GEMINI_API_KEY }}   # aistudio.google.com/apikey
+```
+
+### Pro: Anthropic + OpenAI
+
+```yaml
+      - uses: LeeJaeHyuck/cross-review-action@v1
+        with:
+          anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+          openai-api-key: ${{ secrets.OPENAI_API_KEY }}
+```
+
+You get one summary comment (updated on every push, never duplicated) plus inline comments on the exact lines.
+
+**Auto-selection.** If `reviewer`/`skeptic` are empty, models are chosen from the keys you provide (inputs or same-named env vars): the first two providers in the order Anthropic, OpenAI, Gemini, Groq, OpenRouter become Reviewer and Skeptic. One key gives two different models of that provider. No key at all fails with a setup guide.
+
+## Quick start: local CLI, no API key
+
+Already logged in to Claude Code, Codex or Gemini CLI with a subscription? Review your diff with them for $0 extra:
+
+```bash
+# two different CLIs = real cross-review
+npx --yes github:LeeJaeHyuck/cross-review-action --base main --reviewer claude-cli --skeptic codex-cli
+npx --yes github:LeeJaeHyuck/cross-review-action --base main --reviewer claude-cli --skeptic gemini-cli
+
+# or let it detect what is installed
+npx --yes github:LeeJaeHyuck/cross-review-action --base main
+```
+
+- `claude-cli` runs `claude -p`, `codex-cli` runs `codex exec`, `gemini-cli` runs `gemini -p`. Optionally add a model: `claude-cli:opus`.
+- Auto-detect applies when no API key is set: two different CLIs are paired automatically; with only one, it is used for both stages and a warning tells you to install a second for a real cross-review.
+- The diff is untrusted input, so the CLIs run with tools disabled (Claude) or a read-only sandbox (Codex), in a temp directory, with the prompt on stdin. Calls time out after 5 minutes.
+- The CLIs use your subscription quota. `gemini-cli` support follows the documented `gemini -p` interface.
 
 ## How it works
 
@@ -55,7 +99,7 @@ PR diff ──► filter (lockfiles, binaries, generated, huge files)
 ## Example output
 
 > ## 🔍 CrossReview
-> Reviewer: `github:openai/gpt-4.1` · Skeptic: `github:meta/llama-3.3-70b-instruct`
+> Reviewer: `anthropic:claude-sonnet-5-5` · Skeptic: `openai:gpt-4.1`
 >
 > **1 issue(s) confirmed by both models**
 >
@@ -71,68 +115,67 @@ PR diff ──► filter (lockfiles, binaries, generated, huge files)
 
 | Input | Default | Description |
 |---|---|---|
-| `github-token` | `${{ github.token }}` | Reads the PR, posts comments, calls GitHub Models |
-| `reviewer` | `github:openai/gpt-4.1` | Reviewer model, `provider:model` |
-| `skeptic` | `github:meta/llama-3.3-70b-instruct` | Skeptic model. Use a different one |
+| `github-token` | `${{ github.token }}` | Reads the PR and posts comments |
+| `reviewer` | auto | Reviewer model, `provider:model` |
+| `skeptic` | auto | Skeptic model. Use a different one |
 | `fail-on` | `none` | Fail the check at this severity or above: `none`, `critical`, `high`, `medium` |
 | `inline-comments` | `true` | Post inline comments in addition to the summary |
 | `exclude` | | Newline-separated globs to skip, e.g. `docs/**` |
 | `max-diff-chars` | `20000` | Diff budget sent to the models |
 | `max-findings` | `10` | Max findings passed to the Skeptic |
-| `openai-api-key`, `anthropic-api-key`, `gemini-api-key`, `openrouter-api-key` | | Only for the matching provider |
+| `openrouter-api-key`, `groq-api-key`, `gemini-api-key`, `openai-api-key`, `anthropic-api-key` | | Only for the matching provider. Env vars `OPENROUTER_API_KEY` etc. work too |
+| `openai-base-url` | | Endpoint root for `custom:` models |
 
 Outputs: `confirmed-count`, `rejected-count`.
 
 ## Supported providers
 
-| Provider | Spec prefix | Credential | Endpoint |
+| Provider | Spec prefix | Credential | Notes |
 |---|---|---|---|
-| GitHub Models (default, free) | `github:` or bare id | `GITHUB_TOKEN` | `models.github.ai/inference/chat/completions` |
-| OpenAI | `openai:` | `OPENAI_API_KEY` | `api.openai.com/v1/chat/completions` |
-| Anthropic | `anthropic:` | `ANTHROPIC_API_KEY` | `api.anthropic.com/v1/messages` |
-| Google Gemini | `gemini:` | `GEMINI_API_KEY` | `generativelanguage.googleapis.com` |
-| OpenRouter | `openrouter:` | `OPENROUTER_API_KEY` | `openrouter.ai/api/v1/chat/completions` |
+| OpenRouter | `openrouter:` | `OPENROUTER_API_KEY` | free signup, `openrouter/free` and `:free` models |
+| Groq | `groq:` | `GROQ_API_KEY` | free tier |
+| Google Gemini | `gemini:` | `GEMINI_API_KEY` | Google AI Studio free tier |
+| OpenAI | `openai:` | `OPENAI_API_KEY` | |
+| Anthropic | `anthropic:` | `ANTHROPIC_API_KEY` | |
+| OpenAI-compatible | `custom:` (or `openai-compatible:`) | `OPENAI_BASE_URL` + `OPENAI_API_KEY` (key optional) | Ollama, vLLM, Microsoft Foundry, any compatible server |
+| Claude Code CLI | `claude-cli` | logged-in `claude` | local only |
+| Codex CLI | `codex-cli` | logged-in `codex` | local only |
+| Gemini CLI | `gemini-cli` | logged-in `gemini` | local only |
 
-Mix freely: the strongest setups pair models from different vendors.
+Mix freely: the strongest setups pair models from different vendors. Example with a self-hosted model:
 
 ```yaml
       - uses: LeeJaeHyuck/cross-review-action@v1
         with:
-          reviewer: anthropic:claude-sonnet-4-5
-          skeptic: openai:gpt-4.1
-          anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
-          openai-api-key: ${{ secrets.OPENAI_API_KEY }}
+          reviewer: custom:qwen2.5-coder:32b
+          skeptic: openrouter:openrouter/free
+          openai-base-url: https://my-llm.example.com/v1
+          openai-api-key: ${{ secrets.LLM_KEY }}
+          openrouter-api-key: ${{ secrets.OPENROUTER_API_KEY }}
 ```
 
-## Local CLI
-
-Review your uncommitted work before you push:
-
-```bash
-export GITHUB_TOKEN=$(gh auth token)      # or any provider key
-npx --yes github:LeeJaeHyuck/cross-review-action --base main --fail-on high
-```
+## CLI reference
 
 | Flag | Meaning |
 |---|---|
 | `--base <ref>` | review `<ref>...HEAD`; default is uncommitted changes vs `HEAD` |
 | `--staged` | review staged changes only |
-| `--reviewer`, `--skeptic` | `provider:model` |
+| `--reviewer`, `--skeptic` | `provider:model`, or `claude-cli` / `codex-cli` / `gemini-cli`. Omit to auto-pick |
 | `--fail-on <level>` | exit code 1 at or above this severity |
 | `--exclude <glob>` | skip files (repeatable) |
 | `--json` | machine-readable output |
 
-Exit codes: `0` pass, `1` gate failed, `2` error.
+API keys are read from the environment (`OPENROUTER_API_KEY`, `GROQ_API_KEY`, `GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_BASE_URL`). Exit codes: `0` pass, `1` gate failed, `2` error.
 
 ## FAQ
 
-**Is it really free?** The defaults use GitHub Models with the built-in token, subject to GitHub's [rate limits](https://docs.github.com/en/github-models/prototyping-with-ai-models#rate-limits). Check the current limits for your plan.
+**Is it really free?** The tool is. Model usage is not always: OpenRouter `:free` models, Groq and Gemini offer free tiers with rate limits that change, and the local CLIs use your existing subscription. Check each provider's current limits.
 
-**Why is my diff truncated?** Free models have small context windows, so the default budget is 20,000 characters. Lockfiles, binaries and generated files are skipped first. Raise `max-diff-chars` if your models accept more.
+**Why is my diff truncated?** Free models can have small context windows, so the default budget is 20,000 characters. Lockfiles, binaries and generated files are skipped first. Raise `max-diff-chars` if your models accept more.
 
-**Does it work on PRs from forks?** On `pull_request`, forks get a read-only token, so comments cannot be posted and GitHub Models may be unavailable. Do not use `pull_request_target` with untrusted checkouts.
+**Does it work on PRs from forks?** On `pull_request`, forks get a read-only token, so comments cannot be posted and repository secrets are not passed to the workflow, so no model key is available. Do not use `pull_request_target` with untrusted checkouts.
 
-**Where does my code go?** Only the (filtered) diff is sent, only to the providers you configure.
+**Where does my code go?** Only the (filtered) diff is sent, only to the providers you configure (or the local CLI you select).
 
 **Can it replace human review?** No. It is a second pair of eyes that is tuned to stay quiet unless two models agree.
 

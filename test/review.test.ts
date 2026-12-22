@@ -82,17 +82,17 @@ describe("runReview pipeline", () => {
     { file: "src/a.ts", line: 99, severity: "high", title: "hallucinated line", description: "n/a" },
     { file: "nope.ts", line: 1, severity: "high", title: "unknown file", description: "n/a" },
   ] });
-  const keys = { github: "t" };
+  const keys = { openrouter: "t", groq: "t" };
 
   it("runs reviewer then skeptic and returns only consensus findings", async () => {
     const { impl, calls } = chatFetch(reviewerReply, JSON.stringify({ verdicts: [
       { id: 1, verdict: "reject", reason: "input is validated" },
       { id: 2, verdict: "confirm", reason: "real" },
     ] }));
-    const r = await runReview(SAMPLE_DIFF, { reviewer: "github:openai/gpt-4.1", skeptic: "github:meta/llama", keys, fetchImpl: impl });
+    const r = await runReview(SAMPLE_DIFF, { reviewer: "openrouter:openrouter/free", skeptic: "groq:llama", keys, fetchImpl: impl });
     expect(calls).toHaveLength(2);
-    expect(JSON.parse(calls[0]!.init.body as string).model).toBe("openai/gpt-4.1");
-    expect(JSON.parse(calls[1]!.init.body as string).model).toBe("meta/llama");
+    expect(JSON.parse(calls[0]!.init.body as string).model).toBe("openrouter/free");
+    expect(JSON.parse(calls[1]!.init.body as string).model).toBe("llama");
     // lockfile + binary never reach the models
     expect(calls[0]!.init.body as string).not.toContain("package-lock");
     // findings are renumbered by severity: id 1 = eval (critical), id 2 = division (high)
@@ -104,7 +104,7 @@ describe("runReview pipeline", () => {
 
   it("falls back safely when the skeptic output is garbage", async () => {
     const { impl } = chatFetch(reviewerReply, "I cannot comply");
-    const r = await runReview(SAMPLE_DIFF, { reviewer: "github:a", skeptic: "github:b", keys, fetchImpl: impl });
+    const r = await runReview(SAMPLE_DIFF, { reviewer: "openrouter:a", skeptic: "groq:b", keys, fetchImpl: impl });
     expect(r.confirmed).toEqual([]);
     expect(r.unverified).toHaveLength(2);
     expect(r.warnings.join()).toMatch(/Skeptic returned unparseable/);
@@ -112,7 +112,7 @@ describe("runReview pipeline", () => {
 
   it("falls back safely when the reviewer output is garbage, skipping the skeptic", async () => {
     const { impl, calls } = chatFetch("not json");
-    const r = await runReview(SAMPLE_DIFF, { reviewer: "github:a", skeptic: "github:b", keys, fetchImpl: impl });
+    const r = await runReview(SAMPLE_DIFF, { reviewer: "openrouter:a", skeptic: "groq:b", keys, fetchImpl: impl });
     expect(r.confirmed).toEqual([]);
     expect(calls).toHaveLength(1);
     expect(r.warnings.join()).toMatch(/Reviewer returned unparseable/);
@@ -121,8 +121,14 @@ describe("runReview pipeline", () => {
   it("makes no model calls when every file is filtered out", async () => {
     const lockOnly = SAMPLE_DIFF.split("diff --git a/package-lock.json")[1]!.split("diff --git a/logo.png")[0]!;
     const { impl, calls } = chatFetch();
-    const r = await runReview("diff --git a/package-lock.json" + lockOnly, { reviewer: "github:a", skeptic: "github:b", keys, fetchImpl: impl });
+    const r = await runReview("diff --git a/package-lock.json" + lockOnly, { reviewer: "openrouter:a", skeptic: "groq:b", keys, fetchImpl: impl });
     expect(calls).toHaveLength(0);
     expect(r.confirmed).toEqual([]);
+  });
+});
+
+describe("extractJson", () => {
+  it("ignores <think> blocks that contain braces", () => {
+    expect(extractJson('<think>maybe {"a": }</think>{"findings":[]}')).toEqual({ findings: [] });
   });
 });

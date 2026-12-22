@@ -20,7 +20,7 @@ const rank = (s: Severity) => SEVERITIES.indexOf(s); // lower index = more sever
 
 /** Pull the first JSON object/array out of model text, tolerating code fences and prose. */
 export function extractJson(text: string): unknown {
-  const stripped = text.replace(/```(?:json)?/gi, "");
+  const stripped = text.replace(/<think>[\s\S]*?<\/think>/gi, "").replace(/```(?:json)?/gi, "");
   for (const [open, close] of [["{", "}"], ["[", "]"]] as const) {
     const a = stripped.indexOf(open);
     const b = stripped.lastIndexOf(close);

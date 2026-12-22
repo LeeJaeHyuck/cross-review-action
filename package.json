@@ -1,6 +1,6 @@
 {
   "name": "cross-review-action",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Two-stage adversarial AI code review for pull requests: a Reviewer model finds bugs, a different Skeptic model tries to refute them. Only consensus issues are posted.",
   "license": "MIT",
   "type": "module",
@@ -24,7 +24,7 @@
     "code-review",
     "llm",
     "pull-request",
-    "github-models"
+    "openrouter"
   ],
   "repository": {
     "type": "git",

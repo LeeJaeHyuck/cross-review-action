@@ -1,19 +1,19 @@
 name: "CrossReview"
-description: "Two-stage adversarial AI code review: a Reviewer model finds bugs, a different Skeptic model refutes false positives. Works with just GITHUB_TOKEN."
+description: "Two-stage adversarial AI code review: a Reviewer model finds bugs, a different Skeptic model refutes false positives. Works with one free OpenRouter, Groq or Gemini key."
 author: "LeeJaeHyuck"
 branding:
   icon: "shield"
   color: "blue"
 inputs:
   github-token:
-    description: "Token used to read the PR, post comments and call GitHub Models."
+    description: "Token used to read the PR and post comments."
     default: ${{ github.token }}
   reviewer:
-    description: "Reviewer model as provider:model (github, openai, anthropic, gemini, openrouter). A bare id is a GitHub Models id."
-    default: "github:openai/gpt-4.1"
+    description: "Reviewer model as provider:model (openrouter, groq, gemini, openai, anthropic, custom). Empty = auto-pick from the API keys you provide."
+    default: ""
   skeptic:
-    description: "Skeptic model, same format. Use a different model than the reviewer."
-    default: "github:meta/llama-3.3-70b-instruct"
+    description: "Skeptic model, same format. Empty = auto-pick a different model from the available keys."
+    default: ""
   fail-on:
     description: "Fail the check when a confirmed issue is at or above this severity: none, critical, high, medium."
     default: "none"
@@ -29,17 +29,23 @@ inputs:
   max-findings:
     description: "Maximum findings the reviewer may submit to the skeptic."
     default: "10"
-  openai-api-key:
-    description: "Optional. Needed only for openai: models."
+  openrouter-api-key:
+    description: "Optional. For openrouter: models. Free signup, no card (openrouter/free or :free models). Also read from env OPENROUTER_API_KEY."
     default: ""
-  anthropic-api-key:
-    description: "Optional. Needed only for anthropic: models."
+  groq-api-key:
+    description: "Optional. For groq: models (free tier). Also read from env GROQ_API_KEY."
     default: ""
   gemini-api-key:
-    description: "Optional. Needed only for gemini: models."
+    description: "Optional. For gemini: models (Google AI Studio free tier). Also read from env GEMINI_API_KEY."
     default: ""
-  openrouter-api-key:
-    description: "Optional. Needed only for openrouter: models."
+  openai-api-key:
+    description: "Optional. For openai: models, and the key for custom: endpoints. Also read from env OPENAI_API_KEY."
+    default: ""
+  anthropic-api-key:
+    description: "Optional. For anthropic: models. Also read from env ANTHROPIC_API_KEY."
+    default: ""
+  openai-base-url:
+    description: "Optional. OpenAI-compatible endpoint root for custom: models (Ollama, vLLM, Microsoft Foundry...), e.g. https://host/v1. Also read from env OPENAI_BASE_URL."
     default: ""
 outputs:
   confirmed-count:

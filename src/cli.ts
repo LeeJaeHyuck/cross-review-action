@@ -1,6 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { parseArgs } from "node:util";
 import { formatSummary } from "./format.js";
+import { installedClis } from "./providers.js";
+import { keysFromEnv, resolveModels } from "./resolve.js";
 import { exitCodeFor, runReview } from "./review.js";
 import type { FailOn } from "./types.js";
 
@@ -10,22 +12,23 @@ Usage: cross-review [--base <ref> | --staged] [options]
 
   --base <ref>       review <ref>...HEAD (e.g. main). Default: uncommitted changes vs HEAD
   --staged           review staged changes only
-  --reviewer <spec>  default github:openai/gpt-4.1       (provider:model)
-  --skeptic <spec>   default github:meta/llama-3.3-70b-instruct
+  --reviewer <spec>  provider:model, or claude-cli | codex-cli | gemini-cli (local, no API key)
+  --skeptic <spec>   same format; use a different model than the reviewer
   --fail-on <level>  none | critical | high | medium (default none)
   --exclude <glob>   skip matching files (repeatable)
   --json             print the raw result as JSON
 
-Credentials come from env: GITHUB_TOKEN (or GH_TOKEN), OPENAI_API_KEY,
-ANTHROPIC_API_KEY, GEMINI_API_KEY, OPENROUTER_API_KEY.`;
+Without --reviewer/--skeptic they are chosen automatically: API keys from env
+(OPENROUTER_API_KEY, GROQ_API_KEY, GEMINI_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY,
+OPENAI_BASE_URL for custom:), else logged-in claude / codex / gemini CLIs.`;
 
 async function main(): Promise<number> {
   const { values } = parseArgs({
     options: {
       base: { type: "string" },
       staged: { type: "boolean" },
-      reviewer: { type: "string", default: "github:openai/gpt-4.1" },
-      skeptic: { type: "string", default: "github:meta/llama-3.3-70b-instruct" },
+      reviewer: { type: "string" },
+      skeptic: { type: "string" },
       "fail-on": { type: "string", default: "none" },
       exclude: { type: "string", multiple: true, default: [] },
       json: { type: "boolean" },
@@ -45,17 +48,15 @@ async function main(): Promise<number> {
     console.log("No changes to review.");
     return 0;
   }
-  const env = process.env;
+  const { keys, baseUrl } = keysFromEnv(process.env);
+  const hasKey = Object.keys(keys).length > 0;
+  const models = resolveModels({ reviewer: values.reviewer, skeptic: values.skeptic, keys, clis: hasKey ? [] : installedClis() });
+  for (const n of models.notes) console.error(`cross-review: ${n}`);
   const result = await runReview(diff, {
-    reviewer: values.reviewer!,
-    skeptic: values.skeptic!,
-    keys: {
-      github: env.GITHUB_TOKEN || env.GH_TOKEN,
-      openai: env.OPENAI_API_KEY,
-      anthropic: env.ANTHROPIC_API_KEY,
-      gemini: env.GEMINI_API_KEY,
-      openrouter: env.OPENROUTER_API_KEY,
-    },
+    reviewer: models.reviewer,
+    skeptic: models.skeptic,
+    keys,
+    baseUrl,
     exclude: values.exclude as string[],
   });
   console.log(values.json ? JSON.stringify(result, null, 2) : formatSummary(result));

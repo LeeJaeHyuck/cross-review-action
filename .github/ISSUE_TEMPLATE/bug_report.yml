@@ -13,7 +13,7 @@ body:
     id: models
     attributes:
       label: Reviewer / skeptic models
-      placeholder: "github:openai/gpt-4.1 / github:meta/llama-3.3-70b-instruct"
+      placeholder: "openrouter:openrouter/free / groq:openai/gpt-oss-120b"
   - type: textarea
     id: logs
     attributes:

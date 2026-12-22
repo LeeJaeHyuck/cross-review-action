@@ -97,6 +97,197 @@ async function postInline(pr, findings) {
   return fresh.length;
 }
 
+// src/providers.ts
+import { spawn, spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
+var API_PROVIDERS = ["openrouter", "groq", "gemini", "openai", "anthropic", "custom"];
+var CLI_PROVIDERS = ["claude-cli", "codex-cli", "gemini-cli"];
+var KEY_ENV = {
+  openrouter: "OPENROUTER_API_KEY",
+  groq: "GROQ_API_KEY",
+  gemini: "GEMINI_API_KEY",
+  openai: "OPENAI_API_KEY",
+  anthropic: "ANTHROPIC_API_KEY",
+  custom: "OPENAI_API_KEY"
+};
+var CLI_BIN = { "claude-cli": "claude", "codex-cli": "codex", "gemini-cli": "gemini" };
+var isCli = (p) => CLI_PROVIDERS.includes(p);
+function parseModelSpec(spec) {
+  const s = spec.trim();
+  if (!s) throw new Error("Empty model spec");
+  const i = s.indexOf(":");
+  let head = i > 0 ? s.slice(0, i) : s;
+  const model = i > 0 ? s.slice(i + 1).trim() : "";
+  if (head === "openai-compatible") head = "custom";
+  const provider = [...API_PROVIDERS, ...CLI_PROVIDERS].find((p) => p === head);
+  if (!provider) throw new Error(`Unknown provider in "${spec}". Use provider:model, e.g. openrouter:openrouter/free or claude-cli.`);
+  if (isCli(provider)) {
+    if (model && !/^[\w.\-:/[\]]+$/.test(model)) throw new Error(`Invalid model name in "${spec}"`);
+  } else if (!model) {
+    throw new Error(`Model name missing in "${spec}"`);
+  }
+  return { provider, model };
+}
+async function callModel(spec, messages, opts) {
+  if (isCli(spec.provider)) return callCli(spec.provider, spec.model, messages, opts.runCli ?? runCli);
+  const key = opts.keys[spec.provider];
+  if (!key && spec.provider !== "custom") {
+    throw new Error(`Missing credential for provider "${spec.provider}" (set ${KEY_ENV[spec.provider]})`);
+  }
+  const f = opts.fetchImpl ?? fetch;
+  const req = buildRequest(spec, messages, key, opts.baseUrl);
+  const retries = opts.retries ?? 2;
+  let lastError = "";
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    const res = await f(req.url, { method: "POST", headers: req.headers, body: JSON.stringify(req.body) });
+    if (res.ok) {
+      const text = req.extract(await res.json());
+      if (!text) throw new Error(`${spec.provider}: empty response from ${spec.model}`);
+      return text;
+    }
+    const detail = (await res.text()).slice(0, 300);
+    lastError = `${spec.provider} ${spec.model} -> HTTP ${res.status}: ${detail}`;
+    const retryable = res.status === 429 || res.status >= 500;
+    if (!retryable || attempt === retries) break;
+    await new Promise((r) => setTimeout(r, (opts.retryDelayMs ?? 1500) * (attempt + 1)));
+  }
+  throw new Error(lastError);
+}
+function buildRequest(spec, messages, key, baseUrl) {
+  const json = { "Content-Type": "application/json" };
+  const openaiStyle = (url) => ({
+    url,
+    headers: key ? { ...json, Authorization: `Bearer ${key}` } : json,
+    body: { model: spec.model, messages },
+    extract: (j) => j?.choices?.[0]?.message?.content ?? ""
+  });
+  const system = messages.filter((m) => m.role === "system").map((m) => m.content).join("\n\n");
+  switch (spec.provider) {
+    case "openai":
+      return openaiStyle("https://api.openai.com/v1/chat/completions");
+    case "openrouter":
+      return openaiStyle("https://openrouter.ai/api/v1/chat/completions");
+    case "groq":
+      return openaiStyle("https://api.groq.com/openai/v1/chat/completions");
+    case "custom":
+      if (!baseUrl) throw new Error('Provider "custom" needs OPENAI_BASE_URL (e.g. http://localhost:11434/v1 for Ollama)');
+      return openaiStyle(`${baseUrl.replace(/\/+$/, "")}/chat/completions`);
+    case "anthropic":
+      return {
+        url: "https://api.anthropic.com/v1/messages",
+        headers: { ...json, "x-api-key": key, "anthropic-version": "2023-06-01" },
+        body: {
+          model: spec.model,
+          max_tokens: 4096,
+          system,
+          messages: messages.filter((m) => m.role === "user").map((m) => ({ role: "user", content: m.content }))
+        },
+        extract: (j) => (j?.content ?? []).filter((b) => b.type === "text").map((b) => b.text).join("")
+      };
+    case "gemini":
+      return {
+        url: `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(spec.model)}:generateContent`,
+        headers: { ...json, "x-goog-api-key": key },
+        body: {
+          systemInstruction: { parts: [{ text: system }] },
+          contents: messages.filter((m) => m.role === "user").map((m) => ({ role: "user", parts: [{ text: m.content }] }))
+        },
+        extract: (j) => (j?.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? "").join("")
+      };
+    default:
+      throw new Error(`Unsupported provider "${spec.provider}"`);
+  }
+}
+async function callCli(provider, model, messages, run) {
+  const m = model ? ["--model", model] : [];
+  const prompt = messages.map((x) => x.content).join("\n\n---\n\n");
+  const args = provider === "claude-cli" ? ["-p", "--tools", "", "--no-session-persistence", ...m] : provider === "codex-cli" ? ["exec", "--skip-git-repo-check", "--ephemeral", "--sandbox", "read-only", "--color", "never", ...m, "-"] : ["-p", "Follow the instructions given on stdin and reply with the requested output only.", ...model ? ["-m", model] : []];
+  let out;
+  try {
+    out = (await run(CLI_BIN[provider], args, prompt)).trim();
+  } catch (e) {
+    throw new Error(`${provider}: ${e.message} (is "${CLI_BIN[provider]}" installed and logged in?)`);
+  }
+  if (!out) throw new Error(`${provider}: empty response`);
+  return out;
+}
+var CLI_TIMEOUT_MS = 5 * 6e4;
+var runCli = (cmd, args, input2) => new Promise((resolve, reject) => {
+  const win = process.platform === "win32";
+  const stdio = ["pipe", "pipe", "pipe"];
+  const opts = { cwd: tmpdir(), windowsHide: true, stdio };
+  const child = win ? spawn([cmd, ...args.map((a) => a === "" ? '""' : a)].join(" "), { ...opts, shell: true }) : spawn(cmd, args, opts);
+  let stdout = "";
+  let stderr = "";
+  const timer = setTimeout(() => {
+    child.kill();
+    reject(new Error(`timed out after ${CLI_TIMEOUT_MS / 1e3}s`));
+  }, CLI_TIMEOUT_MS);
+  child.stdout.on("data", (d) => stdout += d);
+  child.stderr.on("data", (d) => stderr += d);
+  child.on("error", (e) => {
+    clearTimeout(timer);
+    reject(e);
+  });
+  child.on("close", (code) => {
+    clearTimeout(timer);
+    if (code === 0) resolve(stdout);
+    else reject(new Error(`exit code ${code}: ${(stderr || stdout).trim().slice(0, 300)}`));
+  });
+  child.stdin.on("error", () => {
+  });
+  child.stdin.end(input2);
+});
+
+// src/resolve.ts
+var DEFAULT_MODELS = {
+  anthropic: ["claude-sonnet-5-5", "claude-haiku-5-5"],
+  openai: ["gpt-4.1", "gpt-4.1-mini"],
+  gemini: ["gemini-2.5-flash", "gemini-2.5-flash-lite"],
+  groq: ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"],
+  openrouter: ["openrouter/free", "nvidia/nemotron-3-ultra-550b-a55b:free"]
+};
+var AUTO_ORDER = ["anthropic", "openai", "gemini", "groq", "openrouter"];
+var SETUP_HELP = `No API key or local AI CLI found. Set at least one:
+  OPENROUTER_API_KEY  free, no credit card   https://openrouter.ai/keys
+  GROQ_API_KEY        free tier              https://console.groq.com/keys
+  GEMINI_API_KEY      free tier              https://aistudio.google.com/apikey
+  OPENAI_API_KEY / ANTHROPIC_API_KEY         paid
+  OPENAI_BASE_URL + OPENAI_API_KEY           any OpenAI-compatible server (Ollama, vLLM, Foundry); also pass reviewer/skeptic as custom:<model>
+Locally, you can instead log in to the claude, codex or gemini CLI and use no key at all.
+One key is enough (two different models of that provider are used); two providers give a stronger cross-check.`;
+function keysFromEnv(env) {
+  const keys = {};
+  for (const p of API_PROVIDERS) {
+    const v = env[KEY_ENV[p]]?.trim();
+    if (v) keys[p] = v;
+  }
+  return { keys, baseUrl: env.OPENAI_BASE_URL?.trim() || void 0 };
+}
+var providerOf = (spec) => spec.split(":")[0];
+function resolveModels(input2) {
+  const notes = [];
+  let reviewer = input2.reviewer?.trim() || void 0;
+  let skeptic = input2.skeptic?.trim() || void 0;
+  if (reviewer && skeptic) return { reviewer, skeptic, notes };
+  const clis = input2.clis ?? [];
+  const avail = AUTO_ORDER.filter((p) => input2.keys[p]);
+  let pool;
+  if (avail.length >= 2) pool = [`${avail[0]}:${DEFAULT_MODELS[avail[0]][0]}`, `${avail[1]}:${DEFAULT_MODELS[avail[1]][0]}`];
+  else if (avail.length === 1) pool = DEFAULT_MODELS[avail[0]].map((m) => `${avail[0]}:${m}`);
+  else if (clis.length >= 2) pool = [clis[0], clis[1]];
+  else if (clis.length === 1) {
+    pool = [clis[0], clis[0]];
+    notes.push(`Only ${clis[0]} was found, so both stages use it. Install and log in to a second CLI (claude, codex or gemini) for a real cross-review.`);
+  } else throw new Error(SETUP_HELP);
+  const other = reviewer ?? skeptic;
+  const pick = (taken) => !taken ? pool[0] : pool.find((s) => providerOf(s) !== providerOf(taken)) ?? pool.find((s) => s !== taken) ?? pool[0];
+  if (!reviewer) reviewer = other ? pick(other) : pool[0];
+  if (!skeptic) skeptic = other ? pick(other) : pool[1];
+  notes.push(`Auto-selected reviewer ${reviewer}, skeptic ${skeptic}.`);
+  return { reviewer, skeptic, notes };
+}
+
 // src/diff.ts
 var LOCKFILES = /* @__PURE__ */ new Set([
   "package-lock.json",
@@ -207,95 +398,6 @@ function numberPatch(patch) {
   return out.join("\n");
 }
 
-// src/providers.ts
-var PROVIDERS = ["github", "openai", "anthropic", "gemini", "openrouter"];
-var KEY_ENV = {
-  github: "GITHUB_TOKEN",
-  openai: "OPENAI_API_KEY",
-  anthropic: "ANTHROPIC_API_KEY",
-  gemini: "GEMINI_API_KEY",
-  openrouter: "OPENROUTER_API_KEY"
-};
-function parseModelSpec(spec) {
-  const i = spec.indexOf(":");
-  const head = i > 0 ? spec.slice(0, i) : "";
-  if (head && PROVIDERS.includes(head)) {
-    const model = spec.slice(i + 1).trim();
-    if (!model) throw new Error(`Model name missing in "${spec}"`);
-    return { provider: head, model };
-  }
-  if (!spec.trim()) throw new Error("Empty model spec");
-  return { provider: "github", model: spec.trim() };
-}
-async function callModel(spec, messages, opts) {
-  const key = opts.keys[spec.provider];
-  if (!key) throw new Error(`Missing credential for provider "${spec.provider}" (set ${KEY_ENV[spec.provider]})`);
-  const f = opts.fetchImpl ?? fetch;
-  const req = buildRequest(spec, messages, key);
-  const retries = opts.retries ?? 2;
-  let lastError = "";
-  for (let attempt = 0; attempt <= retries; attempt++) {
-    const res = await f(req.url, { method: "POST", headers: req.headers, body: JSON.stringify(req.body) });
-    if (res.ok) {
-      const text = req.extract(await res.json());
-      if (!text) throw new Error(`${spec.provider}: empty response from ${spec.model}`);
-      return text;
-    }
-    const detail = (await res.text()).slice(0, 300);
-    lastError = `${spec.provider} ${spec.model} -> HTTP ${res.status}: ${detail}`;
-    const retryable = res.status === 429 || res.status >= 500;
-    if (!retryable || attempt === retries) break;
-    await new Promise((r) => setTimeout(r, (opts.retryDelayMs ?? 1500) * (attempt + 1)));
-  }
-  throw new Error(lastError);
-}
-function buildRequest(spec, messages, key) {
-  const json = { "Content-Type": "application/json" };
-  const openaiStyle = (url, extra = {}) => ({
-    url,
-    headers: { ...json, Authorization: `Bearer ${key}`, ...extra },
-    body: { model: spec.model, messages },
-    extract: (j) => j?.choices?.[0]?.message?.content ?? ""
-  });
-  switch (spec.provider) {
-    case "github":
-      return openaiStyle("https://models.github.ai/inference/chat/completions", {
-        Accept: "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28"
-      });
-    case "openai":
-      return openaiStyle("https://api.openai.com/v1/chat/completions");
-    case "openrouter":
-      return openaiStyle("https://openrouter.ai/api/v1/chat/completions");
-    case "anthropic": {
-      const system = messages.filter((m) => m.role === "system").map((m) => m.content).join("\n\n");
-      return {
-        url: "https://api.anthropic.com/v1/messages",
-        headers: { ...json, "x-api-key": key, "anthropic-version": "2023-06-01" },
-        body: {
-          model: spec.model,
-          max_tokens: 4096,
-          system,
-          messages: messages.filter((m) => m.role === "user").map((m) => ({ role: "user", content: m.content }))
-        },
-        extract: (j) => (j?.content ?? []).filter((b) => b.type === "text").map((b) => b.text).join("")
-      };
-    }
-    case "gemini": {
-      const system = messages.filter((m) => m.role === "system").map((m) => m.content).join("\n\n");
-      return {
-        url: `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(spec.model)}:generateContent`,
-        headers: { ...json, "x-goog-api-key": key },
-        body: {
-          systemInstruction: { parts: [{ text: system }] },
-          contents: messages.filter((m) => m.role === "user").map((m) => ({ role: "user", parts: [{ text: m.content }] }))
-        },
-        extract: (j) => (j?.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? "").join("")
-      };
-    }
-  }
-}
-
 // src/types.ts
 var SEVERITIES = ["critical", "high", "medium", "low"];
 
@@ -314,7 +416,7 @@ Reply with JSON only: {"verdicts":[{"id":1,"verdict":"confirm|reject","reason":"
 Give one verdict per finding id.`;
 var rank = (s) => SEVERITIES.indexOf(s);
 function extractJson(text) {
-  const stripped = text.replace(/```(?:json)?/gi, "");
+  const stripped = text.replace(/<think>[\s\S]*?<\/think>/gi, "").replace(/```(?:json)?/gi, "");
   for (const [open, close] of [["{", "}"], ["[", "]"]]) {
     const a = stripped.indexOf(open);
     const b = stripped.lastIndexOf(close);
@@ -463,16 +565,22 @@ async function main() {
     return 1;
   }
   const pr = { repo, number, token };
+  const { keys, baseUrl } = keysFromEnv({
+    ...process.env,
+    OPENROUTER_API_KEY: input("openrouter-api-key") || process.env.OPENROUTER_API_KEY,
+    GROQ_API_KEY: input("groq-api-key") || process.env.GROQ_API_KEY,
+    GEMINI_API_KEY: input("gemini-api-key") || process.env.GEMINI_API_KEY,
+    OPENAI_API_KEY: input("openai-api-key") || process.env.OPENAI_API_KEY,
+    ANTHROPIC_API_KEY: input("anthropic-api-key") || process.env.ANTHROPIC_API_KEY,
+    OPENAI_BASE_URL: input("openai-base-url") || process.env.OPENAI_BASE_URL
+  });
+  const models = resolveModels({ reviewer: input("reviewer"), skeptic: input("skeptic"), keys });
+  for (const n of models.notes) console.log(`::notice::${n}`);
   const result = await runReview(await fetchPrDiff(pr), {
-    reviewer: input("reviewer", "github:openai/gpt-4.1"),
-    skeptic: input("skeptic", "github:meta/llama-3.3-70b-instruct"),
-    keys: {
-      github: token,
-      openai: input("openai-api-key"),
-      anthropic: input("anthropic-api-key"),
-      gemini: input("gemini-api-key"),
-      openrouter: input("openrouter-api-key")
-    },
+    reviewer: models.reviewer,
+    skeptic: models.skeptic,
+    keys,
+    baseUrl,
     exclude: input("exclude").split(/\r?\n/).map((s) => s.trim()).filter(Boolean),
     maxDiffChars: Number(input("max-diff-chars", "20000")),
     maxFindings: Number(input("max-findings", "10"))

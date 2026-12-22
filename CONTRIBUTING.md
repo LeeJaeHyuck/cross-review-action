@@ -26,7 +26,8 @@ Requires Node 20+.
 | File | Purpose |
 |---|---|
 | `src/diff.ts` | parse and filter diffs, line numbering |
-| `src/providers.ts` | model adapters (GitHub Models, OpenAI, Anthropic, Gemini, OpenRouter) |
+| `src/providers.ts` | model adapters (OpenRouter, Groq, Gemini, OpenAI, Anthropic, custom OpenAI-compatible) and local AI CLIs |
+| `src/resolve.ts` | auto-pick reviewer/skeptic from available API keys or installed CLIs |
 | `src/review.ts` | prompts, JSON parsing, reviewer → skeptic consensus, fail-on gate |
 | `src/format.ts` | PR comment markdown |
 | `src/github.ts` | GitHub REST calls |
